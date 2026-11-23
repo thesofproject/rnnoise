@@ -57,6 +57,26 @@ typedef struct RNNModel RNNModel;
 RNNOISE_EXPORT int rnnoise_get_size();
 
 /**
+ * Return the size of an external scratch buffer for rnnoise_process_frame()
+ */
+RNNOISE_EXPORT int rnnoise_get_scratch_size();
+
+/**
+ * Attach an external scratch buffer (of size rnnoise_get_scratch_size())
+ */
+RNNOISE_EXPORT void rnnoise_set_scratch(DenoiseState *st, void *scratch);
+
+/**
+ * Pre-initialize internal tables/FFT inside an external scratch buffer (returns 0 or -1 on error)
+ */
+RNNOISE_EXPORT int rnnoise_init_scratch(void *scratch);
+
+/**
+ * Release internal allocations held inside an external scratch buffer
+ */
+RNNOISE_EXPORT void rnnoise_free_scratch(void *scratch);
+
+/**
  * Return the number of samples processed by rnnoise_process_frame at a time
  */
 RNNOISE_EXPORT int rnnoise_get_frame_size();

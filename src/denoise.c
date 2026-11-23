@@ -78,10 +78,18 @@ static const opus_int16 eband5ms[] = {
 
 typedef struct {
   int init;
-  kiss_fft_state *kfft;
   float half_window[FRAME_SIZE];
   float dct_table[NB_BANDS*NB_BANDS];
 } CommonState;
+
+typedef struct {
+  kiss_fft_state *kfft;
+  kiss_fft_cpx fft_x[WINDOW_SIZE];
+  kiss_fft_cpx fft_y[WINDOW_SIZE];
+  kiss_fft_cpx X[FREQ_SIZE];
+  kiss_fft_cpx P[FREQ_SIZE];
+  float x_hp[FRAME_SIZE];
+} DenoiseScratch;
 
 struct DenoiseState {
   float analysis_mem[FRAME_SIZE];
@@ -95,6 +103,8 @@ struct DenoiseState {
   float mem_hp_x[2];
   float lastg[NB_BANDS];
   RNNState rnn;
+  DenoiseScratch *scratch;
+  int owns_scratch;
 };
 
 static void compute_band_energy(float *bandE, const kiss_fft_cpx *X) {
@@ -165,25 +175,31 @@ static void interp_band_gain(float *g, const float *bandE) {
 
 CommonState common;
 
-static void check_init() {
+static int check_init(DenoiseScratch *sc) {
   int i;
-  if (common.init) return;
-  common.kfft = rnn_fft_alloc_twiddles(2*FRAME_SIZE, NULL, NULL, NULL, 0);
-  for (i=0;i<FRAME_SIZE;i++)
-    common.half_window[i] = sin(.5*M_PI*sin(.5*M_PI*(i+.5)/FRAME_SIZE) * sin(.5*M_PI*(i+.5)/FRAME_SIZE));
-  for (i=0;i<NB_BANDS;i++) {
-    int j;
-    for (j=0;j<NB_BANDS;j++) {
-      common.dct_table[i*NB_BANDS + j] = cos((i+.5)*j*M_PI/NB_BANDS);
-      if (j==0) common.dct_table[i*NB_BANDS + j] *= sqrt(.5);
+  if (!common.init) {
+    for (i=0;i<FRAME_SIZE;i++)
+      common.half_window[i] = sin(.5*M_PI*sin(.5*M_PI*(i+.5)/FRAME_SIZE) * sin(.5*M_PI*(i+.5)/FRAME_SIZE));
+    for (i=0;i<NB_BANDS;i++) {
+      int j;
+      for (j=0;j<NB_BANDS;j++) {
+        common.dct_table[i*NB_BANDS + j] = cos((i+.5)*j*M_PI/NB_BANDS);
+        if (j==0) common.dct_table[i*NB_BANDS + j] *= sqrt(.5);
+      }
     }
+    common.init = 1;
   }
-  common.init = 1;
+  if (!sc->kfft) {
+    sc->kfft = rnn_fft_alloc_twiddles(2*FRAME_SIZE, NULL, NULL, NULL, 0);
+    if (!sc->kfft)
+      return -1;
+  }
+  return 0;
 }
 
-static void dct(float *out, const float *in) {
+static void dct(DenoiseScratch *sc, float *out, const float *in) {
   int i;
-  check_init();
+  check_init(sc);
   for (i=0;i<NB_BANDS;i++) {
     int j;
     float sum = 0;
@@ -195,9 +211,9 @@ static void dct(float *out, const float *in) {
 }
 
 #if 0
-static void idct(float *out, const float *in) {
+static void idct(DenoiseScratch *sc, float *out, const float *in) {
   int i;
-  check_init();
+  check_init(sc);
   for (i=0;i<NB_BANDS;i++) {
     int j;
     float sum = 0;
@@ -209,26 +225,26 @@ static void idct(float *out, const float *in) {
 }
 #endif
 
-static void forward_transform(kiss_fft_cpx *out, const float *in) {
+static void forward_transform(DenoiseScratch *sc, kiss_fft_cpx *out, const float *in) {
   int i;
-  kiss_fft_cpx x[WINDOW_SIZE];
-  kiss_fft_cpx y[WINDOW_SIZE];
-  check_init();
+  kiss_fft_cpx *x = sc->fft_x;
+  kiss_fft_cpx *y = sc->fft_y;
+  if (check_init(sc) < 0) return;
   for (i=0;i<WINDOW_SIZE;i++) {
     x[i].r = in[i];
     x[i].i = 0;
   }
-  rnn_fft(common.kfft, x, y, 0);
+  rnn_fft(sc->kfft, x, y, 0);
   for (i=0;i<FREQ_SIZE;i++) {
     out[i] = y[i];
   }
 }
 
-static void inverse_transform(float *out, const kiss_fft_cpx *in) {
+static void inverse_transform(DenoiseScratch *sc, float *out, const kiss_fft_cpx *in) {
   int i;
-  kiss_fft_cpx x[WINDOW_SIZE];
-  kiss_fft_cpx y[WINDOW_SIZE];
-  check_init();
+  kiss_fft_cpx *x = sc->fft_x;
+  kiss_fft_cpx *y = sc->fft_y;
+  if (check_init(sc) < 0) return;
   for (i=0;i<FREQ_SIZE;i++) {
     x[i] = in[i];
   }
@@ -236,7 +252,7 @@ static void inverse_transform(float *out, const kiss_fft_cpx *in) {
     x[i].r = x[WINDOW_SIZE - i].r;
     x[i].i = -x[WINDOW_SIZE - i].i;
   }
-  rnn_fft(common.kfft, x, y, 0);
+  rnn_fft(sc->kfft, x, y, 0);
   /* output in reverse order for IFFT. */
   out[0] = WINDOW_SIZE*y[0].r;
   for (i=1;i<WINDOW_SIZE;i++) {
@@ -244,9 +260,9 @@ static void inverse_transform(float *out, const kiss_fft_cpx *in) {
   }
 }
 
-static void apply_window(float *x) {
+static void apply_window(DenoiseScratch *sc, float *x) {
   int i;
-  check_init();
+  check_init(sc);
   for (i=0;i<FRAME_SIZE;i++) {
     x[i] *= common.half_window[i];
     x[WINDOW_SIZE - 1 - i] *= common.half_window[i];
@@ -255,6 +271,34 @@ static void apply_window(float *x) {
 
 int rnnoise_get_size() {
   return sizeof(DenoiseState);
+}
+
+int rnnoise_get_scratch_size() {
+  return sizeof(DenoiseScratch);
+}
+
+int rnnoise_init_scratch(void *scratch) {
+  DenoiseScratch *sc = (DenoiseScratch *)scratch;
+  if (!sc)
+    return -1;
+  return check_init(sc);
+}
+
+void rnnoise_free_scratch(void *scratch) {
+  DenoiseScratch *sc = (DenoiseScratch *)scratch;
+  if (sc && sc->kfft) {
+    rnn_fft_free(sc->kfft, 0);
+    sc->kfft = NULL;
+  }
+}
+
+void rnnoise_set_scratch(DenoiseState *st, void *scratch) {
+  if (st->owns_scratch && st->scratch) {
+    rnnoise_free_scratch(st->scratch);
+    free(st->scratch);
+    st->owns_scratch = 0;
+  }
+  st->scratch = (DenoiseScratch *)scratch;
 }
 
 int rnnoise_get_frame_size() {
@@ -270,17 +314,37 @@ int rnnoise_init(DenoiseState *st, RNNModel *model) {
   st->rnn.vad_gru_state = calloc(sizeof(float), st->rnn.model->vad_gru_size);
   st->rnn.noise_gru_state = calloc(sizeof(float), st->rnn.model->noise_gru_size);
   st->rnn.denoise_gru_state = calloc(sizeof(float), st->rnn.model->denoise_gru_size);
+  if (!st->rnn.vad_gru_state || !st->rnn.noise_gru_state || !st->rnn.denoise_gru_state) {
+    free(st->rnn.vad_gru_state);
+    free(st->rnn.noise_gru_state);
+    free(st->rnn.denoise_gru_state);
+    st->rnn.vad_gru_state = NULL;
+    st->rnn.noise_gru_state = NULL;
+    st->rnn.denoise_gru_state = NULL;
+    return -1;
+  }
   return 0;
 }
 
 DenoiseState *rnnoise_create(RNNModel *model) {
   DenoiseState *st;
   st = malloc(rnnoise_get_size());
-  rnnoise_init(st, model);
+  if (!st)
+    return NULL;
+  if (rnnoise_init(st, model) < 0) {
+    free(st);
+    return NULL;
+  }
   return st;
 }
 
 void rnnoise_destroy(DenoiseState *st) {
+  if (st->owns_scratch && st->scratch) {
+    rnnoise_free_scratch(st->scratch);
+    free(st->scratch);
+    st->scratch = NULL;
+    st->owns_scratch = 0;
+  }
   free(st->rnn.vad_gru_state);
   free(st->rnn.noise_gru_state);
   free(st->rnn.denoise_gru_state);
@@ -294,12 +358,12 @@ int band_lp = NB_BANDS;
 
 static void frame_analysis(DenoiseState *st, kiss_fft_cpx *X, float *Ex, const float *in) {
   int i;
-  float x[WINDOW_SIZE];
+  float *x = (float *)st->scratch->fft_y;
   RNN_COPY(x, st->analysis_mem, FRAME_SIZE);
   for (i=0;i<FRAME_SIZE;i++) x[FRAME_SIZE + i] = in[i];
   RNN_COPY(st->analysis_mem, in, FRAME_SIZE);
-  apply_window(x);
-  forward_transform(X, x);
+  apply_window(st->scratch, x);
+  forward_transform(st->scratch, X, x);
 #if TRAINING
   for (i=lowpass;i<FREQ_SIZE;i++)
     X[i].r = X[i].i = 0;
@@ -314,8 +378,8 @@ static int compute_frame_features(DenoiseState *st, kiss_fft_cpx *X, kiss_fft_cp
   float *ceps_0, *ceps_1, *ceps_2;
   float spec_variability = 0;
   float Ly[NB_BANDS];
-  float p[WINDOW_SIZE];
-  float pitch_buf[PITCH_BUF_SIZE>>1];
+  float *p = (float *)st->scratch->fft_y;
+  float *pitch_buf = (float *)st->scratch->fft_y;
   int pitch_index;
   float gain;
   float *(pre[1]);
@@ -336,12 +400,12 @@ static int compute_frame_features(DenoiseState *st, kiss_fft_cpx *X, kiss_fft_cp
   st->last_gain = gain;
   for (i=0;i<WINDOW_SIZE;i++)
     p[i] = st->pitch_buf[PITCH_BUF_SIZE-WINDOW_SIZE-pitch_index+i];
-  apply_window(p);
-  forward_transform(P, p);
+  apply_window(st->scratch, p);
+  forward_transform(st->scratch, P, p);
   compute_band_energy(Ep, P);
   compute_band_corr(Exp, X, P);
   for (i=0;i<NB_BANDS;i++) Exp[i] = Exp[i]/sqrt(.001+Ex[i]*Ep[i]);
-  dct(tmp, Exp);
+  dct(st->scratch, tmp, Exp);
   for (i=0;i<NB_DELTA_CEPS;i++) features[NB_BANDS+2*NB_DELTA_CEPS+i] = tmp[i];
   features[NB_BANDS+2*NB_DELTA_CEPS] -= 1.3;
   features[NB_BANDS+2*NB_DELTA_CEPS+1] -= 0.9;
@@ -360,7 +424,7 @@ static int compute_frame_features(DenoiseState *st, kiss_fft_cpx *X, kiss_fft_cp
     RNN_CLEAR(features, NB_FEATURES);
     return 1;
   }
-  dct(features, Ly);
+  dct(st->scratch, features, Ly);
   features[0] -= 12;
   features[1] -= 4;
   ceps_0 = st->cepstral_mem[st->memid];
@@ -399,10 +463,10 @@ static int compute_frame_features(DenoiseState *st, kiss_fft_cpx *X, kiss_fft_cp
 }
 
 static void frame_synthesis(DenoiseState *st, float *out, const kiss_fft_cpx *y) {
-  float x[WINDOW_SIZE];
+  float *x = (float *)st->scratch->P;
   int i;
-  inverse_transform(x, y);
-  apply_window(x);
+  inverse_transform(st->scratch, x, y);
+  apply_window(st->scratch, x);
   for (i=0;i<FRAME_SIZE;i++) out[i] = x[i] + st->synthesis_mem[i];
   RNN_COPY(st->synthesis_mem, &x[FRAME_SIZE], FRAME_SIZE);
 }
@@ -419,11 +483,13 @@ static void biquad(float *y, float mem[2], const float *x, const float *b, const
   }
 }
 
-static void pitch_filter(kiss_fft_cpx *X, const kiss_fft_cpx *P, const float *Ex, const float *Ep,
+static void pitch_filter(DenoiseScratch *sc, kiss_fft_cpx *X, const kiss_fft_cpx *P, const float *Ex, const float *Ep,
                   const float *Exp, const float *g) {
   int i;
   float r[NB_BANDS];
-  float rf[FREQ_SIZE] = {0};
+  float *rf = (float *)sc->fft_x;
+  float *normf = (float *)sc->fft_y;
+  RNN_CLEAR(rf, FREQ_SIZE);
   for (i=0;i<NB_BANDS;i++) {
 #if 0
     if (Exp[i]>g[i]) r[i] = 1;
@@ -444,7 +510,7 @@ static void pitch_filter(kiss_fft_cpx *X, const kiss_fft_cpx *P, const float *Ex
   float newE[NB_BANDS];
   compute_band_energy(newE, X);
   float norm[NB_BANDS];
-  float normf[FREQ_SIZE]={0};
+  RNN_CLEAR(normf, FREQ_SIZE);
   for (i=0;i<NB_BANDS;i++) {
     norm[i] = sqrt(Ex[i]/(1e-8+newE[i]));
   }
@@ -457,24 +523,40 @@ static void pitch_filter(kiss_fft_cpx *X, const kiss_fft_cpx *P, const float *Ex
 
 float rnnoise_process_frame(DenoiseState *st, float *out, const float *in) {
   int i;
-  kiss_fft_cpx X[FREQ_SIZE];
-  kiss_fft_cpx P[WINDOW_SIZE];
-  float x[FRAME_SIZE];
+  DenoiseScratch *sc;
+  kiss_fft_cpx *X;
+  kiss_fft_cpx *P;
+  float *x;
   float Ex[NB_BANDS], Ep[NB_BANDS];
   float Exp[NB_BANDS];
   float features[NB_FEATURES];
   float g[NB_BANDS];
-  float gf[FREQ_SIZE]={1};
+  float *gf;
   float vad_prob = 0;
   int silence;
   static const float a_hp[2] = {-1.99599, 0.99600};
   static const float b_hp[2] = {-2, 1};
+  if (!st->scratch) {
+    st->scratch = (DenoiseScratch *)calloc(1, sizeof(DenoiseScratch));
+    if (!st->scratch)
+      return 0.0f;
+    st->owns_scratch = 1;
+  }
+  if (check_init(st->scratch) < 0)
+    return 0.0f;
+  sc = st->scratch;
+  X = sc->X;
+  P = sc->P;
+  x = sc->x_hp;
+  gf = (float *)sc->fft_x;
+  gf[0] = 1.0f;
+  RNN_CLEAR(gf + 1, FREQ_SIZE - 1);
   biquad(x, st->mem_hp_x, in, b_hp, a_hp, FRAME_SIZE);
   silence = compute_frame_features(st, X, P, Ex, Ep, Exp, features, x);
 
   if (!silence) {
     compute_rnn(&st->rnn, g, &vad_prob, features);
-    pitch_filter(X, P, Ex, Ep, Exp, g);
+    pitch_filter(sc, X, P, Ex, Ep, Exp, g);
     for (i=0;i<NB_BANDS;i++) {
       float alpha = .6f;
       g[i] = MAX16(g[i], alpha*st->lastg[i]);

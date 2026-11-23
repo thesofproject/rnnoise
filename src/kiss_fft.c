@@ -449,6 +449,9 @@ kiss_fft_state *rnn_fft_alloc_twiddles(int nfft,void * mem,size_t * lenmem,
         kiss_twiddle_cpx *twiddles;
 
         st->nfft=nfft;
+        st->twiddles=NULL;
+        st->bitrev=NULL;
+        st->shift=0;
 #ifdef FIXED_POINT
         st->scale_shift = celt_ilog2(st->nfft);
         if (st->nfft == 1<<st->scale_shift)
@@ -468,6 +471,8 @@ kiss_fft_state *rnn_fft_alloc_twiddles(int nfft,void * mem,size_t * lenmem,
               goto fail;
         } else {
            st->twiddles = twiddles = (kiss_twiddle_cpx*)KISS_FFT_MALLOC(sizeof(kiss_twiddle_cpx)*nfft);
+           if (twiddles == NULL)
+              goto fail;
            compute_twiddles(twiddles, nfft);
            st->shift = -1;
         }
