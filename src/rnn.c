@@ -58,7 +58,7 @@ static OPUS_INLINE float tansig_approx(float x)
        x=-x;
        sign=-1;
     }
-    i = (int)floor(.5f+25*x);
+    i = (int)floorf(.5f+25*x);
     x -= .04f*i;
     y = tansig_table[i];
     dy = 1-y*y;
@@ -68,7 +68,7 @@ static OPUS_INLINE float tansig_approx(float x)
 
 static OPUS_INLINE float sigmoid_approx(float x)
 {
-   return .5 + .5*tansig_approx(.5*x);
+   return .5f + .5f*tansig_approx(.5f*x);
 }
 
 static OPUS_INLINE float relu(float x)

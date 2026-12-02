@@ -413,8 +413,8 @@ static void compute_twiddles(kiss_twiddle_cpx *twiddles, int nfft)
    }
 #else
    for (i=0;i<nfft;++i) {
-      const double pi=3.14159265358979323846264338327;
-      double phase = ( -2*pi /nfft ) * i;
+      const float pi=3.14159265358979323846f;
+      float phase = ( -2.f*pi /nfft ) * i;
       kf_cexp(twiddles+i, phase );
    }
 #endif

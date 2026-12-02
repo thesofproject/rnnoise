@@ -179,12 +179,12 @@ static int check_init(DenoiseScratch *sc) {
   int i;
   if (!common.init) {
     for (i=0;i<FRAME_SIZE;i++)
-      common.half_window[i] = sin(.5*M_PI*sin(.5*M_PI*(i+.5)/FRAME_SIZE) * sin(.5*M_PI*(i+.5)/FRAME_SIZE));
+      common.half_window[i] = sinf(.5f*3.14159265358979f*sinf(.5f*3.14159265358979f*(i+.5f)/FRAME_SIZE) * sinf(.5f*3.14159265358979f*(i+.5f)/FRAME_SIZE));
     for (i=0;i<NB_BANDS;i++) {
       int j;
       for (j=0;j<NB_BANDS;j++) {
-        common.dct_table[i*NB_BANDS + j] = cos((i+.5)*j*M_PI/NB_BANDS);
-        if (j==0) common.dct_table[i*NB_BANDS + j] *= sqrt(.5);
+        common.dct_table[i*NB_BANDS + j] = cosf((i+.5f)*j*3.14159265358979f/NB_BANDS);
+        if (j==0) common.dct_table[i*NB_BANDS + j] *= sqrtf(.5f);
       }
     }
     common.init = 1;
@@ -206,7 +206,7 @@ static void dct(DenoiseScratch *sc, float *out, const float *in) {
     for (j=0;j<NB_BANDS;j++) {
       sum += in[j] * common.dct_table[j*NB_BANDS + i];
     }
-    out[i] = sum*sqrt(2./22);
+    out[i] = sum*sqrtf(2.f/22.f);
   }
 }
 
@@ -220,7 +220,7 @@ static void idct(DenoiseScratch *sc, float *out, const float *in) {
     for (j=0;j<NB_BANDS;j++) {
       sum += in[j] * common.dct_table[i*NB_BANDS + j];
     }
-    out[i] = sum*sqrt(2./22);
+    out[i] = sum*sqrtf(2.f/22.f);
   }
 }
 #endif
@@ -404,22 +404,22 @@ static int compute_frame_features(DenoiseState *st, kiss_fft_cpx *X, kiss_fft_cp
   forward_transform(st->scratch, P, p);
   compute_band_energy(Ep, P);
   compute_band_corr(Exp, X, P);
-  for (i=0;i<NB_BANDS;i++) Exp[i] = Exp[i]/sqrt(.001+Ex[i]*Ep[i]);
+  for (i=0;i<NB_BANDS;i++) Exp[i] = Exp[i]/sqrtf(.001f+Ex[i]*Ep[i]);
   dct(st->scratch, tmp, Exp);
   for (i=0;i<NB_DELTA_CEPS;i++) features[NB_BANDS+2*NB_DELTA_CEPS+i] = tmp[i];
-  features[NB_BANDS+2*NB_DELTA_CEPS] -= 1.3;
-  features[NB_BANDS+2*NB_DELTA_CEPS+1] -= 0.9;
-  features[NB_BANDS+3*NB_DELTA_CEPS] = .01*(pitch_index-300);
+  features[NB_BANDS+2*NB_DELTA_CEPS] -= 1.3f;
+  features[NB_BANDS+2*NB_DELTA_CEPS+1] -= 0.9f;
+  features[NB_BANDS+3*NB_DELTA_CEPS] = .01f*(pitch_index-300);
   logMax = -2;
   follow = -2;
   for (i=0;i<NB_BANDS;i++) {
-    Ly[i] = log10(1e-2+Ex[i]);
-    Ly[i] = MAX16(logMax-7, MAX16(follow-1.5, Ly[i]));
+    Ly[i] = log10f(1e-2f+Ex[i]);
+    Ly[i] = MAX16(logMax-7.f, MAX16(follow-1.5f, Ly[i]));
     logMax = MAX16(logMax, Ly[i]);
-    follow = MAX16(follow-1.5, Ly[i]);
+    follow = MAX16(follow-1.5f, Ly[i]);
     E += Ex[i];
   }
-  if (!TRAINING && E < 0.04) {
+  if (!TRAINING && E < 0.04f) {
     /* If there's no audio, avoid messing up the state. */
     RNN_CLEAR(features, NB_FEATURES);
     return 1;
@@ -458,8 +458,8 @@ static int compute_frame_features(DenoiseState *st, kiss_fft_cpx *X, kiss_fft_cp
     }
     spec_variability += mindist;
   }
-  features[NB_BANDS+3*NB_DELTA_CEPS+1] = spec_variability/CEPS_MEM-2.1;
-  return TRAINING && E < 0.1;
+  features[NB_BANDS+3*NB_DELTA_CEPS+1] = spec_variability/CEPS_MEM-2.1f;
+  return TRAINING && E < 0.1f;
 }
 
 static void frame_synthesis(DenoiseState *st, float *out, const kiss_fft_cpx *y) {
@@ -477,8 +477,8 @@ static void biquad(float *y, float mem[2], const float *x, const float *b, const
     float xi, yi;
     xi = x[i];
     yi = x[i] + mem[0];
-    mem[0] = mem[1] + (b[0]*(double)xi - a[0]*(double)yi);
-    mem[1] = (b[1]*(double)xi - a[1]*(double)yi);
+    mem[0] = mem[1] + (b[0]*xi - a[0]*yi);
+    mem[1] = (b[1]*xi - a[1]*yi);
     y[i] = yi;
   }
 }
@@ -493,14 +493,14 @@ static void pitch_filter(DenoiseScratch *sc, kiss_fft_cpx *X, const kiss_fft_cpx
   for (i=0;i<NB_BANDS;i++) {
 #if 0
     if (Exp[i]>g[i]) r[i] = 1;
-    else r[i] = Exp[i]*(1-g[i])/(.001 + g[i]*(1-Exp[i]));
+    else r[i] = Exp[i]*(1-g[i])/(.001f + g[i]*(1-Exp[i]));
     r[i] = MIN16(1, MAX16(0, r[i]));
 #else
     if (Exp[i]>g[i]) r[i] = 1;
-    else r[i] = SQUARE(Exp[i])*(1-SQUARE(g[i]))/(.001 + SQUARE(g[i])*(1-SQUARE(Exp[i])));
-    r[i] = sqrt(MIN16(1, MAX16(0, r[i])));
+    else r[i] = SQUARE(Exp[i])*(1-SQUARE(g[i]))/(.001f + SQUARE(g[i])*(1-SQUARE(Exp[i])));
+    r[i] = sqrtf(MIN16(1, MAX16(0, r[i])));
 #endif
-    r[i] *= sqrt(Ex[i]/(1e-8+Ep[i]));
+    r[i] *= sqrtf(Ex[i]/(1e-8f+Ep[i]));
   }
   interp_band_gain(rf, r);
   for (i=0;i<FREQ_SIZE;i++) {
@@ -512,7 +512,7 @@ static void pitch_filter(DenoiseScratch *sc, kiss_fft_cpx *X, const kiss_fft_cpx
   float norm[NB_BANDS];
   RNN_CLEAR(normf, FREQ_SIZE);
   for (i=0;i<NB_BANDS;i++) {
-    norm[i] = sqrt(Ex[i]/(1e-8+newE[i]));
+    norm[i] = sqrtf(Ex[i]/(1e-8f+newE[i]));
   }
   interp_band_gain(normf, norm);
   for (i=0;i<FREQ_SIZE;i++) {
@@ -700,12 +700,12 @@ int main(int argc, char **argv) {
 
     frame_analysis(st, Y, Ey, x);
     frame_analysis(noise_state, N, En, n);
-    for (i=0;i<NB_BANDS;i++) Ln[i] = log10(1e-2+En[i]);
+    for (i=0;i<NB_BANDS;i++) Ln[i] = log10f(1e-2f+En[i]);
     int silence = compute_frame_features(noisy, X, P, Ex, Ep, Exp, features, xn);
     pitch_filter(X, P, Ex, Ep, Exp, g);
     //printf("%f %d\n", noisy->last_gain, noisy->last_period);
     for (i=0;i<NB_BANDS;i++) {
-      g[i] = sqrt((Ey[i]+1e-3)/(Ex[i]+1e-3));
+      g[i] = sqrtf((Ey[i]+1e-3f)/(Ex[i]+1e-3f));
       if (g[i] > 1) g[i] = 1;
       if (silence || i > band_lp) g[i] = -1;
       if (Ey[i] < 5e-2 && Ex[i] < 5e-2) g[i] = -1;
