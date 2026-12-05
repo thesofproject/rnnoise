@@ -94,7 +94,7 @@ static void matvec_acc(float *sum, const rnn_weight *w, int stride, const float 
 
 static void compute_dense(const DenseLayer *layer, float *output, const float *input)
 {
-   int i, j;
+   int i;
    int N, M;
    int stride;
    float sum[MAX_NEURONS];
@@ -122,7 +122,7 @@ static void compute_dense(const DenseLayer *layer, float *output, const float *i
 
 static void compute_gru(const GRULayer *gru, float *state, const float *input)
 {
-   int i, j;
+   int i;
    int N, M;
    int stride;
    float z[MAX_NEURONS];
