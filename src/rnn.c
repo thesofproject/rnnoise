@@ -58,7 +58,7 @@ static OPUS_INLINE float tansig_approx(float x)
        x=-x;
        sign=-1;
     }
-    i = (int)floorf(.5f+25*x);
+    i = (int)(.5f+25*x); /* x >= 0 here, so truncation is floor */
     x -= .04f*i;
     y = tansig_table[i];
     dy = 1-y*y;
@@ -76,22 +76,36 @@ static OPUS_INLINE float relu(float x)
    return x < 0 ? 0 : x;
 }
 
+/* sum[0..N) += x * w[0..N): the weights are stored one input per row, so walk them row by row
+ * (sequential reads) instead of column by column (a cache line per weight). */
+static OPUS_INLINE void axpy_w(float *sum, const rnn_weight *w, float x, int N)
+{
+   int i;
+   for (i=0;i<N;i++)
+      sum[i] += w[i]*x;
+}
+
+static void matvec_acc(float *sum, const rnn_weight *w, int stride, const float *x, int M, int N)
+{
+   int j;
+   for (j=0;j<M;j++)
+      axpy_w(sum, w + j*stride, x[j], N);
+}
+
 static void compute_dense(const DenseLayer *layer, float *output, const float *input)
 {
-   int i, j;
+   int i;
    int N, M;
    int stride;
+   float sum[MAX_NEURONS];
    M = layer->nb_inputs;
    N = layer->nb_neurons;
    stride = N;
    for (i=0;i<N;i++)
-   {
-      /* Compute update gate. */
-      float sum = layer->bias[i];
-      for (j=0;j<M;j++)
-         sum += layer->input_weights[j*stride + i]*input[j];
-      output[i] = WEIGHTS_SCALE*sum;
-   }
+      sum[i] = layer->bias[i];
+   matvec_acc(sum, layer->input_weights, stride, input, M, N);
+   for (i=0;i<N;i++)
+      output[i] = WEIGHTS_SCALE*sum[i];
    if (layer->activation == ACTIVATION_SIGMOID) {
       for (i=0;i<N;i++)
          output[i] = sigmoid_approx(output[i]);
@@ -108,43 +122,39 @@ static void compute_dense(const DenseLayer *layer, float *output, const float *i
 
 static void compute_gru(const GRULayer *gru, float *state, const float *input)
 {
-   int i, j;
+   int i;
    int N, M;
    int stride;
    float z[MAX_NEURONS];
    float r[MAX_NEURONS];
    float h[MAX_NEURONS];
+   float sr[MAX_NEURONS];
    M = gru->nb_inputs;
    N = gru->nb_neurons;
    stride = 3*N;
+   /* Update gate. */
    for (i=0;i<N;i++)
-   {
-      /* Compute update gate. */
-      float sum = gru->bias[i];
-      for (j=0;j<M;j++)
-         sum += gru->input_weights[j*stride + i]*input[j];
-      for (j=0;j<N;j++)
-         sum += gru->recurrent_weights[j*stride + i]*state[j];
-      z[i] = sigmoid_approx(WEIGHTS_SCALE*sum);
+      z[i] = gru->bias[i];
+   matvec_acc(z, gru->input_weights, stride, input, M, N);
+   matvec_acc(z, gru->recurrent_weights, stride, state, N, N);
+   for (i=0;i<N;i++)
+      z[i] = sigmoid_approx(WEIGHTS_SCALE*z[i]);
+   /* Reset gate. */
+   for (i=0;i<N;i++)
+      r[i] = gru->bias[N + i];
+   matvec_acc(r, gru->input_weights + N, stride, input, M, N);
+   matvec_acc(r, gru->recurrent_weights + N, stride, state, N, N);
+   for (i=0;i<N;i++) {
+      r[i] = sigmoid_approx(WEIGHTS_SCALE*r[i]);
+      sr[i] = state[i]*r[i];
    }
+   /* Output. */
    for (i=0;i<N;i++)
-   {
-      /* Compute reset gate. */
-      float sum = gru->bias[N + i];
-      for (j=0;j<M;j++)
-         sum += gru->input_weights[N + j*stride + i]*input[j];
-      for (j=0;j<N;j++)
-         sum += gru->recurrent_weights[N + j*stride + i]*state[j];
-      r[i] = sigmoid_approx(WEIGHTS_SCALE*sum);
-   }
-   for (i=0;i<N;i++)
-   {
-      /* Compute output. */
-      float sum = gru->bias[2*N + i];
-      for (j=0;j<M;j++)
-         sum += gru->input_weights[2*N + j*stride + i]*input[j];
-      for (j=0;j<N;j++)
-         sum += gru->recurrent_weights[2*N + j*stride + i]*state[j]*r[j];
+      h[i] = gru->bias[2*N + i];
+   matvec_acc(h, gru->input_weights + 2*N, stride, input, M, N);
+   matvec_acc(h, gru->recurrent_weights + 2*N, stride, sr, N, N);
+   for (i=0;i<N;i++) {
+      float sum = h[i];
       if (gru->activation == ACTIVATION_SIGMOID) sum = sigmoid_approx(WEIGHTS_SCALE*sum);
       else if (gru->activation == ACTIVATION_TANH) sum = tansig_approx(WEIGHTS_SCALE*sum);
       else if (gru->activation == ACTIVATION_RELU) sum = relu(WEIGHTS_SCALE*sum);

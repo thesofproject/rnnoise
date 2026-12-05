@@ -240,6 +240,28 @@ static void forward_transform(DenoiseScratch *sc, kiss_fft_cpx *out, const float
   }
 }
 
+/* Two real windows with a single complex FFT: z = a + j*b, then split by conjugate symmetry. */
+static void forward_transform2(DenoiseScratch *sc, kiss_fft_cpx *outa, const float *a,
+                               kiss_fft_cpx *outb, const float *b) {
+  int i;
+  kiss_fft_cpx *x = sc->fft_x;
+  kiss_fft_cpx *y = sc->fft_y;
+  if (check_init(sc) < 0) return;
+  for (i=0;i<WINDOW_SIZE;i++) {
+    x[i].r = a[i];
+    x[i].i = b[i];
+  }
+  rnn_fft(sc->kfft, x, y, 0);
+  for (i=0;i<FREQ_SIZE;i++) {
+    kiss_fft_cpx z1 = y[i];
+    kiss_fft_cpx z2 = y[i ? WINDOW_SIZE - i : 0];
+    outa[i].r = .5f*(z1.r + z2.r);
+    outa[i].i = .5f*(z1.i - z2.i);
+    outb[i].r = .5f*(z1.i + z2.i);
+    outb[i].i = .5f*(z2.r - z1.r);
+  }
+}
+
 static void inverse_transform(DenoiseScratch *sc, float *out, const kiss_fft_cpx *in) {
   int i;
   kiss_fft_cpx *x = sc->fft_x;
@@ -378,14 +400,17 @@ static int compute_frame_features(DenoiseState *st, kiss_fft_cpx *X, kiss_fft_cp
   float *ceps_0, *ceps_1, *ceps_2;
   float spec_variability = 0;
   float Ly[NB_BANDS];
-  float *p = (float *)st->scratch->fft_y;
   float *pitch_buf = (float *)st->scratch->fft_y;
   int pitch_index;
   float gain;
   float *(pre[1]);
   float tmp[NB_BANDS];
   float follow, logMax;
-  frame_analysis(st, X, Ex, in);
+  float *wa = (float *)X, *wb = (float *)P;  /* 2*FREQ_SIZE floats = one WINDOW_SIZE window each */
+  RNN_COPY(wa, st->analysis_mem, FRAME_SIZE);
+  for (i=0;i<FRAME_SIZE;i++) wa[FRAME_SIZE + i] = in[i];
+  RNN_COPY(st->analysis_mem, in, FRAME_SIZE);
+  apply_window(st->scratch, wa);
   RNN_MOVE(st->pitch_buf, &st->pitch_buf[FRAME_SIZE], PITCH_BUF_SIZE-FRAME_SIZE);
   RNN_COPY(&st->pitch_buf[PITCH_BUF_SIZE-FRAME_SIZE], in, FRAME_SIZE);
   pre[0] = &st->pitch_buf[0];
@@ -399,9 +424,10 @@ static int compute_frame_features(DenoiseState *st, kiss_fft_cpx *X, kiss_fft_cp
   st->last_period = pitch_index;
   st->last_gain = gain;
   for (i=0;i<WINDOW_SIZE;i++)
-    p[i] = st->pitch_buf[PITCH_BUF_SIZE-WINDOW_SIZE-pitch_index+i];
-  apply_window(st->scratch, p);
-  forward_transform(st->scratch, P, p);
+    wb[i] = st->pitch_buf[PITCH_BUF_SIZE-WINDOW_SIZE-pitch_index+i];
+  apply_window(st->scratch, wb);
+  forward_transform2(st->scratch, X, wa, P, wb);
+  compute_band_energy(Ex, X);
   compute_band_energy(Ep, P);
   compute_band_corr(Exp, X, P);
   for (i=0;i<NB_BANDS;i++) Exp[i] = Exp[i]/sqrtf(.001f+Ex[i]*Ep[i]);
