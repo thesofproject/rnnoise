@@ -50,6 +50,16 @@ float floorf(float x);
 float log10f(float x);
 #endif
 
+/* The sqrtf() of a small libc iterates with divisions, these cores have it in hardware. */
+#if defined(__XCC__)
+#include <xtensa/config/core-isa.h>
+#if XCHAL_HAVE_FP && XCHAL_HAVE_FP_SQRT
+#include <math.h>
+#include <xtensa/tie/xt_FP.h>
+#define sqrtf(x) XT_SQRT_S(x)
+#endif
+#endif
+
 # if !defined(__GNUC_PREREQ)
 #  if defined(__GNUC__)&&defined(__GNUC_MINOR__)
 #   define __GNUC_PREREQ(_maj,_min) \

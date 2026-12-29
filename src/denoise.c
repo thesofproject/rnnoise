@@ -199,6 +199,7 @@ static int check_init(DenoiseScratch *sc) {
 
 static void dct(DenoiseScratch *sc, float *out, const float *in) {
   int i;
+  const float scale = 0.30151134f; /* sqrt(2/NB_BANDS) */
   check_init(sc);
   for (i=0;i<NB_BANDS;i++) {
     int j;
@@ -206,7 +207,7 @@ static void dct(DenoiseScratch *sc, float *out, const float *in) {
     for (j=0;j<NB_BANDS;j++) {
       sum += in[j] * common.dct_table[j*NB_BANDS + i];
     }
-    out[i] = sum*sqrtf(2.f/22.f);
+    out[i] = sum*scale;
   }
 }
 
@@ -411,7 +412,8 @@ static int compute_frame_features(DenoiseState *st, kiss_fft_cpx *X, kiss_fft_cp
   for (i=0;i<FRAME_SIZE;i++) wa[FRAME_SIZE + i] = in[i];
   RNN_COPY(st->analysis_mem, in, FRAME_SIZE);
   apply_window(st->scratch, wa);
-  RNN_MOVE(st->pitch_buf, &st->pitch_buf[FRAME_SIZE], PITCH_BUF_SIZE-FRAME_SIZE);
+  /* not memmove(), which copies byte by byte in a small libc */
+  for (i=0;i<PITCH_BUF_SIZE-FRAME_SIZE;i++) st->pitch_buf[i] = st->pitch_buf[FRAME_SIZE + i];
   RNN_COPY(&st->pitch_buf[PITCH_BUF_SIZE-FRAME_SIZE], in, FRAME_SIZE);
   pre[0] = &st->pitch_buf[0];
   rnn_pitch_downsample(pre, pitch_buf, PITCH_BUF_SIZE, 1);
