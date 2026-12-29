@@ -42,6 +42,150 @@
    complex numbers.  It also declares the kf_ internal functions.
 */
 
+#ifdef KISS_FFT_HIFI4
+/* One complex number per register, real part first. */
+typedef xtfloatx2 cpx;
+
+/* a*j and a*(-j) */
+static OPUS_INLINE cpx mul_j(cpx a)
+{
+   a = XT_CONJC_S(a);
+   return XT_SEL32_LH_SX2(a, a);
+}
+
+static OPUS_INLINE cpx mul_minus_j(cpx a)
+{
+   return XT_CONJC_S(XT_SEL32_LH_SX2(a, a));
+}
+
+static void kf_bfly2(kiss_fft_cpx *Fout, int m, int N)
+{
+   const float s = 0.7071067812f;
+   cpx *f = (cpx *)Fout;
+   int i;
+   /* m is 4 here, the radix-2 is just after a radix-4 */
+   (void)m;
+   for (i=0;i<N;i++) {
+      cpx a0 = f[0], a1 = f[1], a2 = f[2], a3 = f[3];
+      cpx b0 = f[4], b1 = f[5], b2 = f[6], b3 = f[7];
+      b1 = (b1 + mul_minus_j(b1))*(cpx)s;
+      b2 = mul_minus_j(b2);
+      b3 = (mul_minus_j(b3) - b3)*(cpx)s;
+      f[0] = a0 + b0;
+      f[1] = a1 + b1;
+      f[2] = a2 + b2;
+      f[3] = a3 + b3;
+      f[4] = a0 - b0;
+      f[5] = a1 - b1;
+      f[6] = a2 - b2;
+      f[7] = a3 - b3;
+      f += 8;
+   }
+}
+
+static void kf_bfly4(kiss_fft_cpx *Fout, const size_t fstride, const kiss_fft_state *st,
+                     int m, int N, int mm)
+{
+   int i, j;
+   if (m==1) {
+      cpx *f = (cpx *)Fout;
+      for (i=0;i<N;i++) {
+         cpx a = f[0] + f[2], b = f[0] - f[2];
+         cpx c = f[1] + f[3], d = mul_minus_j(f[1] - f[3]);
+         f[0] = a + c;
+         f[1] = b + d;
+         f[2] = a - c;
+         f[3] = b - d;
+         f += 4;
+      }
+      return;
+   }
+   for (i=0;i<N;i++) {
+      cpx * __restrict f0 = (cpx *)Fout + i*mm;
+      cpx * __restrict f1 = f0 + m;
+      cpx * __restrict f2 = f1 + m;
+      cpx * __restrict f3 = f2 + m;
+      const cpx *tw1 = (const cpx *)st->twiddles, *tw2 = tw1, *tw3 = tw1;
+      for (j=0;j<m;j++) {
+         cpx x0 = f0[j];
+         cpx x1 = XT_MULC_S(f1[j], *tw1);
+         cpx x2 = XT_MULC_S(f2[j], *tw2);
+         cpx x3 = XT_MULC_S(f3[j], *tw3);
+         cpx a = x0 + x2, b = x0 - x2;
+         cpx c = x1 + x3, d = mul_minus_j(x1 - x3);
+         tw1 += fstride;
+         tw2 += 2*fstride;
+         tw3 += 3*fstride;
+         f0[j] = a + c;
+         f1[j] = b + d;
+         f2[j] = a - c;
+         f3[j] = b - d;
+      }
+   }
+}
+
+static void kf_bfly3(kiss_fft_cpx *Fout, const size_t fstride, const kiss_fft_state *st,
+                     int m, int N, int mm)
+{
+   const cpx half = .5f;
+   const cpx s = st->twiddles[fstride*m].i;
+   int i, j;
+   for (i=0;i<N;i++) {
+      cpx * __restrict f0 = (cpx *)Fout + i*mm;
+      cpx * __restrict f1 = f0 + m;
+      cpx * __restrict f2 = f1 + m;
+      const cpx *tw1 = (const cpx *)st->twiddles, *tw2 = tw1;
+      for (j=0;j<m;j++) {
+         cpx x0 = f0[j];
+         cpx x1 = XT_MULC_S(f1[j], *tw1);
+         cpx x2 = XT_MULC_S(f2[j], *tw2);
+         cpx a = x1 + x2, b = mul_j(x1 - x2)*s;
+         cpx c = x0 - a*half;
+         tw1 += fstride;
+         tw2 += 2*fstride;
+         f0[j] = x0 + a;
+         f1[j] = c + b;
+         f2[j] = c - b;
+      }
+   }
+}
+
+static void kf_bfly5(kiss_fft_cpx *Fout, const size_t fstride, const kiss_fft_state *st,
+                     int m, int N, int mm)
+{
+   const cpx yar = st->twiddles[fstride*m].r, yai = st->twiddles[fstride*m].i;
+   const cpx ybr = st->twiddles[fstride*2*m].r, ybi = st->twiddles[fstride*2*m].i;
+   int i, j;
+   for (i=0;i<N;i++) {
+      cpx * __restrict f0 = (cpx *)Fout + i*mm;
+      cpx * __restrict f1 = f0 + m;
+      cpx * __restrict f2 = f1 + m;
+      cpx * __restrict f3 = f2 + m;
+      cpx * __restrict f4 = f3 + m;
+      const cpx *tw1 = (const cpx *)st->twiddles, *tw2 = tw1, *tw3 = tw1, *tw4 = tw1;
+      for (j=0;j<m;j++) {
+         cpx x0 = f0[j];
+         cpx x1 = XT_MULC_S(f1[j], *tw1);
+         cpx x2 = XT_MULC_S(f2[j], *tw2);
+         cpx x3 = XT_MULC_S(f3[j], *tw3);
+         cpx x4 = XT_MULC_S(f4[j], *tw4);
+         cpx a = x1 + x4, b = x1 - x4;
+         cpx c = x2 + x3, d = x2 - x3;
+         cpx e = x0 + a*yar + c*ybr, f = mul_j(b*yai + d*ybi);
+         cpx g = x0 + a*ybr + c*yar, h = mul_j(b*ybi - d*yai);
+         tw1 += fstride;
+         tw2 += 2*fstride;
+         tw3 += 3*fstride;
+         tw4 += 4*fstride;
+         f0[j] = x0 + a + c;
+         f1[j] = e + f;
+         f4[j] = e - f;
+         f2[j] = g + h;
+         f3[j] = g - h;
+      }
+   }
+}
+#else
 static void kf_bfly2(
                      kiss_fft_cpx * Fout,
                      int m,
@@ -307,7 +451,7 @@ static void kf_bfly5(
 
 
 #endif
-
+#endif /* KISS_FFT_HIFI4 */
 
 #ifdef CUSTOM_MODES
 
@@ -581,12 +725,17 @@ void rnn_fft_c(const kiss_fft_state *st,const kiss_fft_cpx *fin,kiss_fft_cpx *fo
 
    celt_assert2 (fin != fout, "In-place FFT not supported");
    /* Bit-reverse the input */
+#ifdef KISS_FFT_HIFI4
+   for (i=0;i<st->nfft;i++)
+      ((cpx *)fout)[st->bitrev[i]] = ((const cpx *)fin)[i]*(cpx)scale;
+#else
    for (i=0;i<st->nfft;i++)
    {
       kiss_fft_cpx x = fin[i];
       fout[st->bitrev[i]].r = SHR32(MULT16_32_Q16(scale, x.r), scale_shift);
       fout[st->bitrev[i]].i = SHR32(MULT16_32_Q16(scale, x.i), scale_shift);
    }
+#endif
    rnn_fft_impl(st, fout);
 }
 

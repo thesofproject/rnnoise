@@ -65,15 +65,31 @@ extern "C" {
 # endif
 #endif
 
+#if defined(__XCC__) && !defined(FIXED_POINT)
+#include <xtensa/config/core-isa.h>
+#if XCHAL_HAVE_HIFI4 && XCHAL_HAVE_HIFI4_VFPU
+#include <xtensa/tie/xt_hifi4.h>
+#include <xtensa/tie/xt_FP.h>
+#define KISS_FFT_HIFI4
+#endif
+#endif
+
+#ifdef KISS_FFT_HIFI4
+/* loaded and stored as one 64 bit register */
+#define KISS_FFT_ALIGN __attribute__((aligned(8)))
+#else
+#define KISS_FFT_ALIGN
+#endif
+
 typedef struct {
     kiss_fft_scalar r;
     kiss_fft_scalar i;
-}kiss_fft_cpx;
+} KISS_FFT_ALIGN kiss_fft_cpx;
 
 typedef struct {
    kiss_twiddle_scalar r;
    kiss_twiddle_scalar i;
-}kiss_twiddle_cpx;
+} KISS_FFT_ALIGN kiss_twiddle_cpx;
 
 #define MAXFACTORS 8
 /* e.g. an fft of length 128 has 4 factors
