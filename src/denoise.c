@@ -84,6 +84,7 @@ typedef struct {
 
 typedef struct {
   kiss_fft_state *kfft;
+  kiss_fft_state *kfft_half;
   kiss_fft_cpx fft_x[WINDOW_SIZE];
   kiss_fft_cpx fft_y[WINDOW_SIZE];
   kiss_fft_cpx X[FREQ_SIZE];
@@ -194,6 +195,11 @@ static int check_init(DenoiseScratch *sc) {
     if (!sc->kfft)
       return -1;
   }
+  if (!sc->kfft_half) {
+    sc->kfft_half = rnn_fft_alloc_twiddles(FRAME_SIZE, NULL, NULL, sc->kfft, 0);
+    if (!sc->kfft_half)
+      return -1;
+  }
   return 0;
 }
 
@@ -262,23 +268,32 @@ static void forward_transform2(DenoiseScratch *sc, kiss_fft_cpx *outa, const flo
   }
 }
 
+/* The output is real, so an inverse FFT of half the length is enough: it gives the even output
+ * samples in the real part and the odd ones in the imaginary part. See H. V. Sorensen et al.,
+ * "Real-valued fast Fourier transform algorithms", IEEE Trans. ASSP, vol. 35, no. 6, 1987. */
 static void inverse_transform(DenoiseScratch *sc, float *out, const kiss_fft_cpx *in) {
   int i;
   kiss_fft_cpx *x = sc->fft_x;
   kiss_fft_cpx *y = sc->fft_y;
+  const kiss_twiddle_cpx *tw;
   if (check_init(sc) < 0) return;
-  for (i=0;i<FREQ_SIZE;i++) {
-    x[i] = in[i];
+  tw = sc->kfft->twiddles;
+  for (i=0;i<FRAME_SIZE;i++) {
+    kiss_fft_cpx a = in[i];
+    kiss_fft_cpx b = in[FRAME_SIZE - i];
+    float dr = a.r - b.r;
+    float di = a.i + b.i;
+    /* (a + conj(b)) + j*exp(2*pi*j*i/WINDOW_SIZE)*(a - conj(b)), tw[] is exp(-2*pi*j*i/WINDOW_SIZE) */
+    x[i].r = a.r + b.r + tw[i].i*dr - tw[i].r*di;
+    x[i].i = a.i - b.i + tw[i].r*dr + tw[i].i*di;
   }
-  for (;i<WINDOW_SIZE;i++) {
-    x[i].r = x[WINDOW_SIZE - i].r;
-    x[i].i = -x[WINDOW_SIZE - i].i;
-  }
-  rnn_fft(sc->kfft, x, y, 0);
-  /* output in reverse order for IFFT. */
-  out[0] = WINDOW_SIZE*y[0].r;
-  for (i=1;i<WINDOW_SIZE;i++) {
-    out[i] = WINDOW_SIZE*y[WINDOW_SIZE - i].r;
+  /* The forward FFT scales by 1/FRAME_SIZE and its output is in reverse order for an inverse one. */
+  rnn_fft(sc->kfft_half, x, y, 0);
+  out[0] = FRAME_SIZE*y[0].r;
+  out[1] = FRAME_SIZE*y[0].i;
+  for (i=1;i<FRAME_SIZE;i++) {
+    out[2*i] = FRAME_SIZE*y[FRAME_SIZE - i].r;
+    out[2*i + 1] = FRAME_SIZE*y[FRAME_SIZE - i].i;
   }
 }
 
@@ -308,10 +323,13 @@ int rnnoise_init_scratch(void *scratch) {
 
 void rnnoise_free_scratch(void *scratch) {
   DenoiseScratch *sc = (DenoiseScratch *)scratch;
-  if (sc && sc->kfft) {
-    rnn_fft_free(sc->kfft, 0);
-    sc->kfft = NULL;
-  }
+  if (!sc)
+    return;
+  /* the half length FFT uses the twiddles of the other one */
+  rnn_fft_free(sc->kfft_half, 0);
+  sc->kfft_half = NULL;
+  rnn_fft_free(sc->kfft, 0);
+  sc->kfft = NULL;
 }
 
 void rnnoise_set_scratch(DenoiseState *st, void *scratch) {
